@@ -1,0 +1,512 @@
+methods (Access = private)
+
+    % =========================================================
+    %  TEK GİRİŞ NOKTASI 
+    %  (Simülasyonu Başlat butonuna: app.runFleetDemo("random") yazın)
+    % =========================================================
+    function runFleetDemo(app, mode)
+        % Eksenleri temizle
+        cla(app.UIAxes);
+        hold(app.UIAxes, 'on');
+        grid(app.UIAxes, 'on');
+
+        % Varsayılan mod kontrolü
+        if nargin < 2
+            mode = "narrow";
+        end
+
+        % Mod seçimi
+        switch lower(string(mode))
+            case "narrow"
+                app.drawNarrowCorridor();         % 2 robot deadlock senaryosu
+            case "random"
+                app.drawRandomMap10AStar();       % Random Map + 10 robot
+            otherwise
+                app.drawRandomMap10AStar();
+        end
+    end
+
+    % =========================================================
+    %  1) DAR KORİDOR SENARYOSU
+    % =========================================================
+    function drawNarrowCorridor(app)
+        % --- Temizle ve Ayarlar ---
+        cla(app.UIAxes);
+        N = 50;
+        imagesc(app.UIAxes, zeros(N));
+        colormap(app.UIAxes, gray);
+        axis(app.UIAxes, 'equal');
+        axis(app.UIAxes, 'tight');
+        grid(app.UIAxes, 'on');
+        hold(app.UIAxes, 'on');
+
+        % Occupancy grid (0 free, 1 obstacle)
+        occ = false(N,N);
+
+        % --- Duvarları Oluştur (Dar Geçit) ---
+        corridorX = 25;
+        gapY = 25;
+        for y = 1:N
+            if y ~= gapY
+                occ(y, corridorX-1) = true;
+                occ(y, corridorX+1) = true;
+                plot(app.UIAxes, corridorX-1, y, 'ks','MarkerSize',10,'MarkerFaceColor','k');
+                plot(app.UIAxes, corridorX+1, y, 'ks','MarkerSize',10,'MarkerFaceColor','k');
+            end
+        end
+
+        % --- Robotları Karşılıklı Yerleştir ---
+        robots = [20 25; 30 25];
+        goals  = [30 25; 20 25];
+
+        nRobots = size(robots,1);
+        colors = lines(nRobots);
+
+        % --- Robot ve Hedef Çizimi ---
+        robotPlots = gobjects(nRobots,1);
+        for i = 1:nRobots
+            robotPlots(i) = plot(app.UIAxes, robots(i,1), robots(i,2), ...
+                'o','Color',colors(i,:),'MarkerFaceColor',colors(i,:),'MarkerSize',10);
+            plot(app.UIAxes, goals(i,1), goals(i,2), 'rx','LineWidth',2,'MarkerSize',12);
+        end
+
+        % --- A* Planlama ---
+        paths = cell(nRobots,1);
+        for i = 1:nRobots
+            paths{i} = app.astarGrid(occ, robots(i,:), goals(i,:));
+            if isempty(paths{i})
+                title(app.UIAxes,'YOL BULUNAMADI (A*)','Color','r');
+                return;
+            end
+            plot(app.UIAxes, paths{i}(:,1), paths{i}(:,2), 'w--','LineWidth',1.5);
+        end
+
+        % --- Simülasyonu Başlat ---
+        app.simulateFleet(occ, robots, goals, paths, robotPlots, colors);
+        hold(app.UIAxes,'off');
+    end
+
+    % =========================================================
+    %  2) RANDOM MAP + 10 ROBOT
+    % =========================================================
+    function drawRandomMap10AStar(app)
+        N = 50;
+        numRobots = 10;
+        targetOcc = 0.22;
+        maxMapAttempts = 30;
+        maxPlaceAttempts = 200;
+
+        % Seed belirle
+        seed = randi(1e9);
+        rng(seed);
+
+        % Harita deneme döngüsü
+        for mapTry = 1:maxMapAttempts
+            % Harita oluştur
+            occ = app.generateRandomMapShapes(N, targetOcc);
+            
+            % İzole alan temizliği (Custom BFS ile)
+            occ = app.keepLargestFreeComponent(occ);
+
+            % Robot yerleştirme
+            [robots, goals, okPlace] = app.placeRobotsWithDistanceClasses(occ, numRobots, maxPlaceAttempts);
+            if ~okPlace
+                continue; % Başarısızsa yeniden dene
+            end
+
+            % A* ile yolları hesapla
+            paths = cell(numRobots,1);
+            okPaths = true;
+            for i = 1:numRobots
+                p = app.astarGrid(occ, robots(i,:), goals(i,:));
+                if isempty(p)
+                    okPaths = false;
+                    break;
+                end
+                paths{i} = p;
+            end
+            if ~okPaths
+                continue;
+            end
+
+            % --- Her şey tamamsa çiz ve başlat ---
+            cla(app.UIAxes);
+            imagesc(app.UIAxes, ~occ);
+            colormap(app.UIAxes, gray);
+            axis(app.UIAxes,'equal'); axis(app.UIAxes,'tight');
+            hold(app.UIAxes,'on');
+
+            colors = lines(numRobots);
+            robotPlots = gobjects(numRobots,1);
+            
+            % Çizimler
+            for i = 1:numRobots
+                robotPlots(i) = plot(app.UIAxes, robots(i,1), robots(i,2), ...
+                    'o','Color',colors(i,:),'MarkerFaceColor',colors(i,:),'MarkerSize',7);
+                plot(app.UIAxes, goals(i,1), goals(i,2), 'x','Color',colors(i,:),'LineWidth',2,'MarkerSize',10);
+            end
+
+            for i = 1:numRobots
+                plot(app.UIAxes, paths{i}(:,1), paths{i}(:,2), '--','Color',[1 1 1],'LineWidth',1.2);
+            end
+
+            title(app.UIAxes, sprintf('Random Map | seed=%d', seed), 'Color', 'w');
+
+            % Simülasyonu çağır
+            app.simulateFleet(occ, robots, goals, paths, robotPlots, colors);
+            hold(app.UIAxes,'off');
+            return; 
+        end
+
+        % Başarısız olursa
+        cla(app.UIAxes);
+        title(app.UIAxes,'Harita üretimi başarısız. Tekrar deneyin.','Color','r');
+    end
+
+    % =========================================================
+    %  3) SİMÜLASYON MOTORU (Deadlock & Kinematik)
+    % =========================================================
+    function simulateFleet(app, occ, robots, goals, paths, robotPlots, colors)
+        nRobots = size(robots,1);
+        completed = false(nRobots,1);
+        
+        dt = 0.05;
+        L  = 0.5;
+        theta = zeros(nRobots,1);
+        prevPos = robots;
+        pathIdx = ones(nRobots,1); 
+
+        % Veri Kaydı
+        vHist  = []; wHist  = []; 
+        vlHist = []; vrHist = [];
+        tHist  = [];
+        
+        % İz çizimi
+        trajX = cell(nRobots,1);
+        trajY = cell(nRobots,1);
+        for i=1:nRobots
+            trajX{i} = robots(i,1);
+            trajY{i} = robots(i,2);
+        end
+
+        collisionCount = 0;
+        deadlockCount = 0;
+        
+        simTic = tic;
+        maxSteps = 400; 
+
+        for step = 1:maxSteps
+            % EĞER GRAFİK EKRANI KAPANDIYSA DUR (HATA VERME)
+if ~isvalid(app.UIAxes)
+    break;
+end
+            if all(completed), break; end
+
+            % 1. Hedef konumları belirle
+            currPos = robots;
+            nextPos = currPos;
+
+            for i = 1:nRobots
+                if completed(i), continue; end
+                if isequal(currPos(i,:), goals(i,:))
+                    completed(i) = true;
+                    continue;
+                end
+                if pathIdx(i) < size(paths{i},1)
+                    nextPos(i,:) = paths{i}(pathIdx(i)+1,:);
+                end
+            end
+
+            % 2. Çakışma Yönetimi
+            deadlockDetected = false;
+            
+            % SWAP DEADLOCK (Sarı Oklar)
+            for i = 1:nRobots
+                if completed(i), continue; end
+                for j = i+1:nRobots
+                    if completed(j), continue; end
+                    
+                    if isequal(nextPos(i,:), currPos(j,:)) && isequal(nextPos(j,:), currPos(i,:))
+                        deadlockDetected = true;
+                        deadlockCount = deadlockCount + 1;
+                        
+                        % WaitFor Graph
+                        quiver(app.UIAxes, currPos(i,1), currPos(i,2), ...
+                            currPos(j,1)-currPos(i,1), currPos(j,2)-currPos(i,2), ...
+                            0,'Color','y','LineWidth',2,'MaxHeadSize',0.5);
+                        
+                        nextPos(j,:) = currPos(j,:); % j bekler
+                    end
+                end
+            end
+
+            % CELL CONFLICT (Aynı kareye giriş)
+            for i = 1:nRobots
+                if completed(i), continue; end
+                for j = i+1:nRobots
+                    if completed(j), continue; end
+                    if isequal(nextPos(i,:), nextPos(j,:))
+                        nextPos(j,:) = currPos(j,:); % j bekler
+                    end
+                end
+            end
+
+            % 3. Hareketi Uygula
+            robots = nextPos;
+
+            % 4. Path Index
+            for i = 1:nRobots
+                if completed(i), continue; end
+                if pathIdx(i) < size(paths{i},1)
+                    if isequal(robots(i,:), paths{i}(pathIdx(i)+1,:))
+                        pathIdx(i) = pathIdx(i) + 1;
+                    end
+                end
+                if isequal(robots(i,:), goals(i,:))
+                    completed(i) = true;
+                end
+            end
+
+            % 5. Kinematik (Hız)
+            vStep = zeros(nRobots,1); wStep = zeros(nRobots,1);
+            vlStep = zeros(nRobots,1); vrStep = zeros(nRobots,1);
+
+            for i = 1:nRobots
+                dx = robots(i,1) - prevPos(i,1);
+                dy = robots(i,2) - prevPos(i,2);
+                v = hypot(dx,dy) / dt;
+                
+                if v < 1e-9
+                    theta_des = theta(i);
+                else
+                    theta_des = atan2(dy, dx);
+                end
+                
+                diff = theta_des - theta(i);
+                dtheta = atan2(sin(diff), cos(diff)); 
+                w = dtheta / dt;
+                theta(i) = theta(i) + dtheta;
+                
+                vStep(i) = v; wStep(i) = w;
+                vlStep(i) = v - (w*L/2);
+                vrStep(i) = v + (w*L/2);
+            end
+
+            % Verileri biriktir
+            if isempty(vHist), vHist = vStep; else, vHist = [vHist, vStep]; end
+            if isempty(wHist), wHist = wStep; else, wHist = [wHist, wStep]; end
+            if isempty(vlHist), vlHist = vlStep; else, vlHist = [vlHist, vlStep]; end
+            if isempty(vrHist), vrHist = vrStep; else, vrHist = [vrHist, vrStep]; end
+            tHist = [tHist, step*dt];
+
+            prevPos = robots;
+
+            % 6. Görsel Güncelleme
+            for i = 1:nRobots
+                robotPlots(i).XData = robots(i,1);
+                robotPlots(i).YData = robots(i,2);
+                trajX{i}(end+1) = robots(i,1);
+                trajY{i}(end+1) = robots(i,2);
+            end
+            
+            for i = 1:nRobots
+                plot(app.UIAxes, trajX{i}, trajY{i}, '-', 'Color', colors(i,:), 'LineWidth', 1);
+            end
+
+            title(app.UIAxes, sprintf('Süre: %.2f s | Tamamlanan: %d/%d | Deadlock: %d', ...
+                toc(simTic), sum(completed), nRobots, deadlockCount), 'Color','w');
+
+            drawnow;
+            pause(0.01);
+        end
+
+        % 7. Hız Grafikleri (Yeni Pencere)
+        figure('Name','Robot Hız Analizi');
+        for i = 1:min(nRobots,3) 
+            subplot(3,3,(i-1)*3+1); plot(vHist(i,:)); title(['R' num2str(i) ' V']);
+            subplot(3,3,(i-1)*3+2); plot(wHist(i,:)); title(['R' num2str(i) ' W']);
+            subplot(3,3,(i-1)*3+3); plot(vlHist(i,:)); hold on; plot(vrHist(i,:)); title(['R' num2str(i) ' Teker']);
+        end
+    end
+
+    % =========================================================
+    %  4) HARİTA ÜRETİCİ (ŞEKİL TABANLI)
+    % =========================================================
+    function occ = generateRandomMapShapes(app, N, targetOcc)
+        occ = false(N,N);
+        iter = 0;
+        
+        while nnz(occ)/numel(occ) < targetOcc && iter < 1000
+            iter = iter + 1;
+            r = rand;
+            if r < 0.4 % Dikdörtgen
+                w = randi([2 8]); h = randi([2 8]);
+                x = randi([2 N-w]); y = randi([2 N-h]);
+                occ(y:y+h, x:x+w) = true;
+            elseif r < 0.7 % L Şekli
+                w = randi([3 8]); h = randi([3 8]);
+                x = randi([2 N-w]); y = randi([2 N-h]);
+                occ(y:y+h, x:x+1) = true;
+                occ(y:y+1, x:x+w) = true;
+            else % Daire
+                rad = randi([2 5]);
+                cx = randi([rad+1 N-rad]); cy = randi([rad+1 N-rad]);
+                [X,Y] = meshgrid(1:N,1:N);
+                mask = ((X-cx).^2 + (Y-cy).^2) <= rad^2;
+                occ(mask) = true;
+            end
+        end
+        % Sınırları kapat
+        occ(1,:) = true; occ(end,:) = true; occ(:,1) = true; occ(:,end) = true;
+    end
+
+    % =========================================================
+    %  5) YARDIMCI FONKSİYONLAR (BFS ILE ALAN BULMA - TOOLBOXSIZ)
+    % =========================================================
+    function occ2 = keepLargestFreeComponent(app, occ)
+        % Image Processing Toolbox OLMADAN en büyük boş alanı bulan BFS algoritması
+        N = size(occ, 1);
+        free = ~occ;
+        visited = false(N, N);
+        maxSize = 0;
+        bestComponentMask = false(N, N);
+
+        % Tüm hücreleri gez
+        for r = 1:N
+            for c = 1:N
+                if free(r,c) && ~visited(r,c)
+                    % Yeni bir bileşen bulundu, BFS başlat
+                    q = [r, c];
+                    visited(r,c) = true;
+                    
+                    head = 1;
+                    currentSize = 0;
+                    compMask = false(N,N);
+                    
+                    while head <= size(q, 1)
+                        curr = q(head, :);
+                        head = head + 1;
+                        cr = curr(1); cc = curr(2);
+                        currentSize = currentSize + 1;
+                        compMask(cr, cc) = true;
+                        
+                        % 4 Komşu kontrolü
+                        dirs = [0 1; 0 -1; 1 0; -1 0];
+                        for k = 1:4
+                            nr = cr + dirs(k,1);
+                            nc = cc + dirs(k,2);
+                            if nr >= 1 && nr <= N && nc >= 1 && nc <= N
+                                if free(nr,nc) && ~visited(nr,nc)
+                                    visited(nr,nc) = true;
+                                    q(end+1,:) = [nr, nc]; %#ok<AGROW>
+                                end
+                            end
+                        end
+                    end
+                    
+                    % En büyük mü?
+                    if currentSize > maxSize
+                        maxSize = currentSize;
+                        bestComponentMask = compMask;
+                    end
+                end
+            end
+        end
+
+        % Eğer hiç boş alan yoksa (hatalı durum)
+        if maxSize == 0
+            occ2 = occ;
+        else
+            % En büyük bileşen hariç her yeri duvar yap
+            occ2 = ~bestComponentMask;
+        end
+    end
+
+    function [robots, goals, ok] = placeRobotsWithDistanceClasses(app, occ, numRobots, maxAttempts)
+        N = size(occ,1);
+        [fy, fx] = find(~occ);
+        robots = zeros(numRobots,2);
+        goals = zeros(numRobots,2);
+        ok = true;
+        
+        for i = 1:numRobots
+            placed = false;
+            for k = 1:maxAttempts
+                if isempty(fx), ok=false; return; end
+                
+                idxS = randi(length(fx));
+                start = [fx(idxS), fy(idxS)];
+                
+                idxG = randi(length(fx));
+                goal = [fx(idxG), fy(idxG)];
+                
+                dist = norm(start-goal);
+                
+                % En az haritanın %30'u kadar uzaklık olsun
+                if dist > N*0.3 && ~isequal(start, goal)
+                     robots(i,:) = start;
+                     goals(i,:) = goal;
+                     placed = true;
+                     break;
+                end
+            end
+            if ~placed, ok = false; return; end
+        end
+    end
+
+    function path = astarGrid(app, occ, start, goal)
+        N = size(occ,1);
+        sx = start(1); sy = start(2);
+        gx = goal(1); gy = goal(2);
+        
+        if occ(sy,sx) || occ(gy,gx), path=[]; return; end
+        
+        % Basit A* (Manhattan mesafesi)
+        startIdx = sub2ind([N N], sy, sx);
+        goalIdx = sub2ind([N N], gy, gx);
+        
+        gScore = inf(N,N); gScore(startIdx) = 0;
+        fScore = inf(N,N); fScore(startIdx) = abs(sx-gx) + abs(sy-gy);
+        
+        openSet = [startIdx];
+        cameFrom = zeros(N,N);
+        
+        while ~isempty(openSet)
+            [~, minI] = min(fScore(openSet));
+            current = openSet(minI);
+            
+            if current == goalIdx
+                path = [];
+                curr = current;
+                while curr ~= 0
+                    [cy, cx] = ind2sub([N N], curr);
+                    path = [cx, cy; path]; %#ok<AGROW>
+                    curr = cameFrom(curr);
+                end
+                return;
+            end
+            
+            openSet(minI) = [];
+            [cy, cx] = ind2sub([N N], current);
+            
+            dirs = [0 1; 0 -1; 1 0; -1 0];
+            for d=1:4
+                nx = cx + dirs(d,1); ny = cy + dirs(d,2);
+                if nx>0 && nx<=N && ny>0 && ny<=N && ~occ(ny,nx)
+                    nIdx = sub2ind([N N], ny, nx);
+                    tentative = gScore(current) + 1;
+                    if tentative < gScore(nIdx)
+                        cameFrom(nIdx) = current;
+                        gScore(nIdx) = tentative;
+                        fScore(nIdx) = tentative + abs(nx-gx) + abs(ny-gy);
+                        if ~ismember(nIdx, openSet)
+                            openSet(end+1) = nIdx; %#ok<AGROW>
+                        end
+                    end
+                end
+            end
+        end
+        path = [];
+    end
+
+end
